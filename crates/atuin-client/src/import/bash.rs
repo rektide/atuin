@@ -11,38 +11,22 @@ use crate::history::History;
 use crate::import::read_to_end;
 
 #[derive(Debug)]
-pub struct Bash {
+struct ReadlineHistory {
     bytes: Vec<u8>,
 }
 
-fn default_histpath() -> Result<PathBuf> {
-    let user_dirs = UserDirs::new().ok_or_else(|| eyre!("could not find user directories"))?;
-    let home_dir = user_dirs.home_dir();
-
-    Ok(home_dir.join(".bash_history"))
-}
-
-#[async_trait]
-impl Importer for Bash {
-    const NAME: &'static str = "bash";
-
-    async fn new() -> Result<Self> {
-        let bytes = read_to_end(get_histfile_path(default_histpath)?)?;
-        Ok(Self { bytes })
-    }
-
-    async fn entries(&mut self) -> Result<usize> {
-        let count = unix_byte_lines(&self.bytes)
+impl ReadlineHistory {
+    fn count_entries(&self) -> usize {
+        unix_byte_lines(&self.bytes)
             .map(LineType::from)
             .filter(|line| matches!(line, LineType::Command(_)))
-            .count();
-        Ok(count)
+            .count()
     }
 
-    async fn load(self, h: &mut impl Loader) -> Result<()> {
+    async fn load(self, h: &mut impl Loader, shell_name: &str) -> Result<()> {
         let lines = unix_byte_lines(&self.bytes)
             .map(LineType::from)
-            .filter(|line| !matches!(line, LineType::NotUtf8)) // invalid utf8 are ignored
+            .filter(|line| !matches!(line, LineType::NotUtf8))
             .collect_vec();
 
         let (commands_before_first_timestamp, first_timestamp) = lines
@@ -52,29 +36,21 @@ impl Importer for Bash {
                 LineType::Timestamp(t) => Some((i, *t)),
                 _ => None,
             })
-            // if no known timestamps, use now as base
             .unwrap_or((lines.len(), OffsetDateTime::now_utc()));
 
-        // if no timestamp is recorded, then use this increment to set an arbitrary timestamp
-        // to preserve ordering
-        // this increment is deliberately very small to prevent particularly fast fingers
-        // causing ordering issues; it also helps in handling the "here document" syntax,
-        // where several lines are recorded in succession without individual timestamps
         let timestamp_increment = Duration::milliseconds(1);
 
-        // make sure there is a minimum amount of time before the first known timestamp
-        // to fit all commands, given the default increment
         let mut next_timestamp =
             first_timestamp - timestamp_increment * commands_before_first_timestamp as i32;
 
         for line in lines.into_iter() {
             match line {
-                LineType::NotUtf8 => unreachable!(), // already filtered
-                LineType::Empty => {}                // do nothing
+                LineType::NotUtf8 => unreachable!(),
+                LineType::Empty => {}
                 LineType::Timestamp(t) => {
                     if t < next_timestamp {
                         warn!(
-                            "Time reversal detected in Bash history! Commands may be ordered incorrectly."
+                            "Time reversal detected in {shell_name} history! Commands may be ordered incorrectly."
                         );
                     }
                     next_timestamp = t;
@@ -92,15 +68,63 @@ impl Importer for Bash {
     }
 }
 
+macro_rules! impl_readline_importer {
+    ($type:ident, $name:literal, $default_path_fn:expr) => {
+        #[derive(Debug)]
+        pub struct $type {
+            inner: ReadlineHistory,
+        }
+
+        #[async_trait]
+        impl Importer for $type {
+            const NAME: &'static str = $name;
+
+            async fn new() -> Result<Self> {
+                let default_path: fn() -> Result<PathBuf> = $default_path_fn;
+                let bytes = read_to_end(get_histfile_path(default_path)?)?;
+                Ok(Self {
+                    inner: ReadlineHistory { bytes },
+                })
+            }
+
+            async fn entries(&mut self) -> Result<usize> {
+                Ok(self.inner.count_entries())
+            }
+
+            async fn load(self, h: &mut impl Loader) -> Result<()> {
+                self.inner.load(h, Self::NAME).await
+            }
+        }
+    };
+}
+
+fn bash_histpath() -> Result<PathBuf> {
+    let user_dirs = UserDirs::new().ok_or_else(|| eyre!("could not find user directories"))?;
+    Ok(user_dirs.home_dir().join(".bash_history"))
+}
+
+fn osh_histpath() -> Result<PathBuf> {
+    let user_dirs = UserDirs::new().ok_or_else(|| eyre!("could not find user directories"))?;
+    Ok(user_dirs.home_dir().join(".local/share/oils/osh_history"))
+}
+
+fn ysh_histpath() -> Result<PathBuf> {
+    if let Ok(p) = std::env::var("YSH_HISTFILE") {
+        return Ok(PathBuf::from(p));
+    }
+    let user_dirs = UserDirs::new().ok_or_else(|| eyre!("could not find user directories"))?;
+    Ok(user_dirs.home_dir().join(".local/share/oils/ysh_history"))
+}
+
+impl_readline_importer!(Bash, "bash", bash_histpath);
+impl_readline_importer!(Osh, "osh", osh_histpath);
+impl_readline_importer!(Ysh, "ysh", ysh_histpath);
+
 #[derive(Debug, Clone)]
 enum LineType<'a> {
     NotUtf8,
-    /// Can happen when using the "here document" syntax.
     Empty,
-    /// A timestamp line start with a '#', followed immediately by an integer
-    /// that represents seconds since UNIX epoch.
     Timestamp(OffsetDateTime),
-    /// Anything else.
     Command(&'a str),
 }
 impl<'a> From<&'a [u8]> for LineType<'a> {
@@ -143,7 +167,7 @@ cargo :b̷i̶t̴r̵o̴t̴ ̵i̷s̴ ̷r̶e̵a̸l̷
         .as_bytes()
         .to_owned();
 
-        let mut bash = Bash { bytes };
+        let mut bash = Bash { inner: super::ReadlineHistory { bytes } };
         assert_eq!(bash.entries().await.unwrap(), 3);
 
         let mut loader = TestLoader::default();
@@ -171,7 +195,7 @@ cd ../
 "
         .to_vec();
 
-        let mut bash = Bash { bytes };
+        let mut bash = Bash { inner: super::ReadlineHistory { bytes } };
         assert_eq!(bash.entries().await.unwrap(), 3);
 
         let mut loader = TestLoader::default();
@@ -196,7 +220,7 @@ cd ../
 "
         .to_vec();
 
-        let mut bash = Bash { bytes };
+        let mut bash = Bash { inner: super::ReadlineHistory { bytes } };
         assert_eq!(bash.entries().await.unwrap(), 3);
 
         let mut loader = TestLoader::default();

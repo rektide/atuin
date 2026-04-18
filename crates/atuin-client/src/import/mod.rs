@@ -9,6 +9,7 @@ use memchr::Memchr;
 use crate::history::History;
 
 pub mod bash;
+pub use bash::{Osh, Ysh};
 pub mod fish;
 pub mod nu;
 pub mod nu_histdb;
