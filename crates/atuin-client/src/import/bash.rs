@@ -6,7 +6,7 @@ use eyre::{Result, eyre};
 use itertools::Itertools;
 use time::{Duration, OffsetDateTime};
 
-use super::{Importer, Loader, get_histfile_path, unix_byte_lines};
+use super::{Importer, Loader, get_histfile_path, is_file, unix_byte_lines};
 use crate::history::History;
 use crate::import::read_to_end;
 
@@ -15,11 +15,37 @@ pub struct Bash {
     bytes: Vec<u8>,
 }
 
+impl Bash {
+    pub async fn from_path(path: PathBuf) -> Result<Self> {
+        let bytes = read_to_end(path)?;
+        Ok(Self { bytes })
+    }
+}
+
 fn default_histpath() -> Result<PathBuf> {
     let user_dirs = UserDirs::new().ok_or_else(|| eyre!("could not find user directories"))?;
     let home_dir = user_dirs.home_dir();
 
     Ok(home_dir.join(".bash_history"))
+}
+
+pub fn osh_histpath() -> Result<PathBuf> {
+    get_histfile_path(|| {
+        let user_dirs =
+            UserDirs::new().ok_or_else(|| eyre!("could not find user directories"))?;
+        Ok(user_dirs.home_dir().join(".local/share/oils/osh_history"))
+    })
+}
+
+pub fn ysh_histpath() -> Result<PathBuf> {
+    if let Ok(p) = std::env::var("YSH_HISTFILE") {
+        return is_file(PathBuf::from(p));
+    }
+    get_histfile_path(|| {
+        let user_dirs =
+            UserDirs::new().ok_or_else(|| eyre!("could not find user directories"))?;
+        Ok(user_dirs.home_dir().join(".local/share/oils/ysh_history"))
+    })
 }
 
 #[async_trait]

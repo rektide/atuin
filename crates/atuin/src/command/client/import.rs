@@ -9,7 +9,7 @@ use atuin_client::{
     database::Database,
     history::History,
     import::{
-        Importer, Loader, bash::Bash, fish::Fish, nu::Nu, nu_histdb::NuHistDb,
+        Importer, Loader, bash, bash::Bash, fish::Fish, nu::Nu, nu_histdb::NuHistDb,
         powershell::PowerShell, replxx::Replxx, resh::Resh, xonsh::Xonsh,
         xonsh_sqlite::XonshSqlite, zsh::Zsh, zsh_histdb::ZshHistDb,
     },
@@ -43,6 +43,10 @@ pub enum Cmd {
     XonshSqlite,
     /// Import history from the powershell history file
     Powershell,
+    /// Import history from the osh history file
+    Osh,
+    /// Import history from the ysh history file
+    Ysh,
 }
 
 const BATCH_SIZE: usize = 100;
@@ -114,6 +118,14 @@ impl Cmd {
                 } else if shell.ends_with("/pwsh") {
                     println!("Detected PowerShell");
                     import::<PowerShell, DB>(db).await
+                } else if shell.ends_with("/ysh") {
+                    println!("Detected YSH (Oil)");
+                    import_from_path::<DB>(db, "ysh", Bash::from_path(bash::ysh_histpath()?).await?)
+                        .await
+                } else if shell.ends_with("/osh") {
+                    println!("Detected OSH (Oil)");
+                    import_from_path::<DB>(db, "osh", Bash::from_path(bash::osh_histpath()?).await?)
+                        .await
                 } else {
                     println!("cannot import {shell} history");
                     Ok(())
@@ -131,6 +143,14 @@ impl Cmd {
             Self::Xonsh => import::<Xonsh, DB>(db).await,
             Self::XonshSqlite => import::<XonshSqlite, DB>(db).await,
             Self::Powershell => import::<PowerShell, DB>(db).await,
+            Self::Osh => {
+                import_from_path::<DB>(db, "osh", Bash::from_path(bash::osh_histpath()?).await?)
+                    .await
+            }
+            Self::Ysh => {
+                import_from_path::<DB>(db, "ysh", Bash::from_path(bash::ysh_histpath()?).await?)
+                    .await
+            }
         }
     }
 }
@@ -176,6 +196,22 @@ async fn import<I: Importer + Send, DB: Database>(db: &DB) -> Result<()> {
     println!("Importing history from {}", I::NAME);
 
     let mut importer = I::new().await?;
+    let len = importer.entries().await.unwrap();
+    let mut loader = HistoryImporter::new(db, len);
+    importer.load(&mut loader).await?;
+    loader.flush().await?;
+
+    println!("Import complete!");
+    Ok(())
+}
+
+async fn import_from_path<DB: Database>(
+    db: &DB,
+    name: &str,
+    mut importer: Bash,
+) -> Result<()> {
+    println!("Importing history from {name}");
+
     let len = importer.entries().await.unwrap();
     let mut loader = HistoryImporter::new(db, len);
     importer.load(&mut loader).await?;
